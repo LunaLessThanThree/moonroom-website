@@ -11,6 +11,20 @@ BERLIN = ZoneInfo("Europe/Berlin")
 DAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
 DAY_NAMES = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"]
 START, END = "<!-- SCHEDULE:START -->", "<!-- SCHEDULE:END -->"
+# Twitch's iCal feed leaves out cancelled ("skipped") segments, so they are listed by hand
+# in scripts/cancelled.txt, one date per line (YYYY-MM-DD), # starts a comment.
+CANCELLED_FILE = __import__("os").path.join(__import__("os").path.dirname(__file__), "cancelled.txt")
+
+
+def load_cancelled():
+    try:
+        lines = open(CANCELLED_FILE, encoding="utf-8").read().splitlines()
+    except FileNotFoundError:
+        return set()
+    return {l.split("#")[0].strip() for l in lines if l.split("#")[0].strip()}
+
+
+CANCELLED = load_cancelled()
 
 
 def unfold(text):
@@ -73,6 +87,8 @@ def next_occurrence(ev, now):
     start = ev["DTSTART"]
     rule = ev.get("RRULE")
     if not rule:
+        if start.date().isoformat() in CANCELLED:
+            return None
         return start if start >= now - timedelta(hours=3) else None
     if rule.get("FREQ") != "WEEKLY":
         return None
@@ -82,7 +98,7 @@ def next_occurrence(ev, now):
     best = None
     for wd in weekdays:
         cand = start + timedelta(days=(wd - start.weekday()) % 7)
-        while cand < now - timedelta(hours=3):
+        while cand < now - timedelta(hours=3) or cand.date().isoformat() in CANCELLED:
             cand += timedelta(weeks=interval)
         if until and cand > parse_dt("", until):
             continue
