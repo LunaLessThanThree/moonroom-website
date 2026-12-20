@@ -14,6 +14,9 @@ jobs:
         with:
           python-version: "3.12"
       - run: python scripts/update_schedule.py index.html
+        env:
+          TWITCH_CLIENT_ID: ${{ secrets.TWITCH_CLIENT_ID }}
+          TWITCH_CLIENT_SECRET: ${{ secrets.TWITCH_CLIENT_SECRET }}
       - name: Commit if changed
         run: |
           if ! git diff --quiet; then

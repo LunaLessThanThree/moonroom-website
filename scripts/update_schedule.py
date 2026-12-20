@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Pulls Luna's public Twitch schedule (iCalendar, no login needed) and
-writes it into index.html between the SCHEDULE markers.
+"""Pulls Luna's Twitch schedule and writes it into index.html between the SCHEDULE markers.
+
+With TWITCH_CLIENT_ID and TWITCH_CLIENT_SECRET set (GitHub Actions secrets), it uses the
+official Twitch API, which knows about cancelled streams. Without them, or if the API fails,
+it falls back to the public iCalendar feed plus scripts/cancelled.txt.
 Usage: update_schedule.py [index.html] [optional local .ics file for testing]"""
-import html, re, sys, urllib.request
+import html, json, os, re, sys, urllib.parse, urllib.request
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-ICS_URL = "https://api.twitch.tv/helix/schedule/icalendar?broadcaster_id=58639673"
+BROADCASTER_ID = "58639673"
+ICS_URL = f"https://api.twitch.tv/helix/schedule/icalendar?broadcaster_id={BROADCASTER_ID}"
 BERLIN = ZoneInfo("Europe/Berlin")
 DAYS = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
 DAY_NAMES = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"]
@@ -135,14 +139,63 @@ def render(events, now):
     return "\n    ".join(c[1] for c in cards)
 
 
+def helix_events():
+    """Returns events from the Twitch API, or None if no credentials are set."""
+    cid, secret = os.environ.get("TWITCH_CLIENT_ID"), os.environ.get("TWITCH_CLIENT_SECRET")
+    if not cid or not secret:
+        return None
+    body = urllib.parse.urlencode({"client_id": cid, "client_secret": secret,
+                                   "grant_type": "client_credentials"}).encode()
+    token = json.load(urllib.request.urlopen(
+        urllib.request.Request("https://id.twitch.tv/oauth2/token", data=body), timeout=30))["access_token"]
+    req = urllib.request.Request(
+        f"https://api.twitch.tv/helix/schedule?broadcaster_id={BROADCASTER_ID}&first=25",
+        headers={"Client-ID": cid, "Authorization": f"Bearer {token}"})
+    try:
+        data = json.load(urllib.request.urlopen(req, timeout=30))["data"]
+    except urllib.error.HTTPError as e:
+        if e.code == 404:  # no schedule at all
+            return []
+        raise
+    vac = data.get("vacation") or {}
+    vac_start = datetime.fromisoformat(vac["start_time"].replace("Z", "+00:00")) if vac else None
+    vac_end = datetime.fromisoformat(vac["end_time"].replace("Z", "+00:00")) if vac else None
+    events, seen = [], set()
+    for seg in data.get("segments") or []:
+        start = datetime.fromisoformat(seg["start_time"].replace("Z", "+00:00")).astimezone(BERLIN)
+        end = datetime.fromisoformat(seg["end_time"].replace("Z", "+00:00")).astimezone(BERLIN) if seg.get("end_time") else None
+        if seg.get("canceled_until") or (vac_start and vac_start <= start <= vac_end):
+            CANCELLED.add(start.date().isoformat())
+            continue
+        ev = {"DTSTART": start, "SUMMARY": seg.get("title") or "Stream"}
+        if end:
+            ev["DTEND"] = end
+        if seg.get("is_recurring"):
+            key = (start.weekday(), start.time(), ev["SUMMARY"])
+            if key in seen:  # only the next occurrence of each weekly slot
+                continue
+            seen.add(key)
+            ev["RRULE"] = {"FREQ": "WEEKLY"}
+        events.append(ev)
+    return events
+
+
 def main():
     page = sys.argv[1] if len(sys.argv) > 1 else "index.html"
+    events = None
     if len(sys.argv) > 2:
-        ics = open(sys.argv[2], encoding="utf-8").read()
+        events = parse(open(sys.argv[2], encoding="utf-8").read())
     else:
-        req = urllib.request.Request(ICS_URL, headers={"User-Agent": "moonroom-website-schedule/1.0"})
-        ics = urllib.request.urlopen(req, timeout=30).read().decode("utf-8")
-    block = render(parse(ics), datetime.now(BERLIN))
+        try:
+            events = helix_events()
+            if events is not None:
+                print(f"Twitch API: {len(events)} upcoming slots")
+        except Exception as e:  # keep the site updating via iCal if the API has a bad day
+            print(f"Twitch API failed ({e}), using iCal feed")
+        if events is None:
+            req = urllib.request.Request(ICS_URL, headers={"User-Agent": "moonroom-website-schedule/1.0"})
+            events = parse(urllib.request.urlopen(req, timeout=30).read().decode("utf-8"))
+    block = render(events, datetime.now(BERLIN))
     src = open(page, encoding="utf-8").read()
     if src.count(START) != 1 or src.count(END) != 1:
         sys.exit("schedule markers missing")
