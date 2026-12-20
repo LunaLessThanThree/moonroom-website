@@ -65,7 +65,7 @@ def time_range(start, end):
 
 
 def split_title(summary):
-    parts = re.split(r"\s+[—–·|-]\s+|\s*[|·—–]\s*", summary, maxsplit=1)
+    parts = re.split(r"\s+[—–·|\-\u2600-\u27BF\U0001F300-\U0001FAFF]\uFE0F?\s+|\s*[|·—–]\s*", summary, maxsplit=1)
     return (parts[0].strip(), parts[1].strip()) if len(parts) == 2 and parts[1].strip() else (summary, "")
 
 
